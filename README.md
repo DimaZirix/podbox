@@ -1,8 +1,8 @@
 # Container sandbox for GUI applications
 
 Script uses podman to create and run applications inside a container.
-Works on both X11 and Wayland sessions: the display sockets, xauth cookie,
-D-Bus and PulseAudio are wired into the container automatically.
+Works on both X11 and Wayland sessions: the display sockets, xauth cookie
+and PulseAudio are wired into the container automatically.
 
 #### Installing
 
@@ -84,6 +84,43 @@ against it. Published ports are ignored there: nested containers share the box
 network, so reach services on their own ports and publish them on the box with
 `podbox port add` if the host needs them.
 
+#### Session bus inside a GUI container
+
+```shell script
+podbox exec firefox --root dnf install dbus-daemon -y
+```
+
+#### Filtered host session bus for a GUI container
+
+```shell script
+sudo dnf install xdg-dbus-proxy
+podbox dbus firefox filtered
+podbox dbus-name add firefox own 'org.mozilla.firefox.*'
+podbox dbus-name add firefox talk org.freedesktop.portal.Desktop
+podbox dbus-name rm firefox talk org.freedesktop.portal.Desktop
+podbox dbus firefox private
+```
+
+#### SELinux confinement for a GUI container
+
+```shell script
+sudo semodule -i /usr/share/podbox/podbox_gui.cil
+podbox security firefox strict
+```
+
+#### Remove the SELinux confinement
+
+```shell script
+podbox security firefox off
+sudo semodule -r podbox_gui
+```
+
+#### Allow user namespaces and mounts inside a container
+
+```shell script
+podbox namespaces steam on
+```
+
 #### Usage
 
 ```
@@ -96,9 +133,11 @@ Available Commands:
       --ipc                                 Share the host IPC namespace (only needed by legacy X11 apps using SysV-shm MIT-SHM)
       --audio                               Add PulseAudio permission to play audio
       --net                                 Add network permission
-      --security on|off|unconfined          Enable/Disable SELinux permissions for the container
+      --security on|off|strict|unconfined   SELinux for the container: podman default, none (default for GUI and audio), the podbox_gui module, none and no seccomp
       --map-user                            Map the host user to the guest user
       --nested                              Allow running rootless podman inside the container
+      --dbus private|filtered|off           Session bus of a GUI container: its own bus, the host bus through xdg-dbus-proxy, none (default: private)
+      --namespaces                          Allow creating user namespaces and mounts inside the container
       --volume /host/path[:/cont/path]      Mount a path into the container
       --port port:port/tcp                  Publish a container port to the host
   bash Name [--root]                      Run a shell inside the container
@@ -114,9 +153,13 @@ Available Commands:
   ipc Name on|off                         Share the host IPC namespace on/off (only needed by legacy X11 apps using SysV-shm MIT-SHM)
   audio Name on|off                       Add/Remove PulseAudio permission to play audio
   gui Name on|off                         Add/Remove X11 permission to run programs with a GUI
-  security Name on|off|unconfined         Enable/Disable SELinux permissions for the container
+  security Name on|off|strict|unconfined  SELinux for the container: podman default, none (default for GUI and audio), the podbox_gui module, none and no seccomp
   map-user Name on|off                    Map/Unmap the host user to the guest user
   nested Name on|off                      Allow/Disallow running rootless podman inside the container
+  dbus Name private|filtered|off          Session bus of a GUI container: its own bus, the host bus through xdg-dbus-proxy, none
+  dbus-name add Name talk|own bus.name    Allow the container to call or own a name on the filtered host bus
+  dbus-name rm Name talk|own bus.name     Remove an allowed bus name
+  namespaces Name on|off                  Allow/Disallow creating user namespaces and mounts inside the container (bubblewrap, browser sandboxes)
   desktop create Name AppCmd AppName      Create a desktop entry for a container program
     Available Options:
       --icon /path/to/icon                  Set an icon for the desktop entry
