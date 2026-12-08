@@ -649,7 +649,7 @@ function gen_podman_options() {
     sandbox_warnings+=("security strict does not work with ipc on, so the box runs without SELinux confinement")
   elif [ "$label" = "disable-module" ]; then
     sandbox_warnings+=("the podbox SELinux module is not loaded, so the box runs without SELinux confinement. Load it: sudo semodule -i $(selinux_module_path)")
-  elif [ "$label" = "disable" ] && [ "${container_params["security"]}" = "off" ] && [ "${container_params["ipc"]}" != "on" ] && selinux_enabled; then
+  elif [ "$label" = "disable" ] && [ "${container_params["security"]}" = "off" ] && [ "${container_params["ipc"]}" != "on" ] && ! namespaces_allowed && selinux_enabled; then
     if selinux_type_loaded; then
       sandbox_hints+=("the box runs without SELinux confinement. To confine it: podbox security $box_name strict")
     else
