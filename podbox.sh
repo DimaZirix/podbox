@@ -61,7 +61,7 @@ declare -A container_params
 declare -A container_desktop_entries
 declare -A container_port_list
 declare -A container_dbus_names
-sandbox_version="2"
+sandbox_version="4"
 dbus_default_talk=(org.freedesktop.Notifications org.kde.StatusNotifierWatcher org.freedesktop.ScreenSaver)
 selinux_gui_type="podbox_gui_t"
 seccomp_profile=""
@@ -242,6 +242,12 @@ function rootless_network_backend() {
   fi
 }
 
+function gui_shm_size() {
+  local mem_kb
+  mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2> /dev/null)
+  echo "$(( ${mem_kb:-4194304} / 2 ))k"
+}
+
 function namespaces_allowed() {
   [ "${container_params["namespaces"]}" = "on" ] || [ "${container_params["nested"]}" = "on" ]
 }
@@ -384,8 +390,10 @@ function selinux_module_path() {
   script_dir=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
   if [ -f "$script_dir/podbox_gui.cil" ]; then
     echo "$script_dir/podbox_gui.cil"
-  else
+  elif [ -f /usr/share/podbox/podbox_gui.cil ]; then
     echo "/usr/share/podbox/podbox_gui.cil"
+  else
+    echo "podbox_gui.cil"
   fi
 }
 
@@ -480,7 +488,7 @@ function start_dbus_proxy() {
   local proxy_dir="$host_runtime_dir/podbox/$box_name"
 
   mkdir -p "$proxy_dir"
-  if [ -S "$proxy_dir/bus" ] && dbus_proxy_pid "$proxy_dir" > /dev/null; then
+  if [ -z "$PODBOX_DBUS_LOG" ] && [ -S "$proxy_dir/bus" ] && dbus_proxy_pid "$proxy_dir" > /dev/null; then
     return
   fi
 
@@ -494,7 +502,17 @@ function start_dbus_proxy() {
   done
 
   stop_dbus_proxy "$box_name"
-  nohup xdg-dbus-proxy "${DBUS_SESSION_BUS_ADDRESS:-unix:path=$host_runtime_dir/bus}" "$proxy_dir/bus" "${proxy_args[@]}" < /dev/null > "$proxy_dir/log" 2>&1 &
+  local host_bus="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$host_runtime_dir/bus}"
+  if [ -n "$PODBOX_DBUS_LOG" ]; then
+    echo "Note: $box_name: the bus proxy log is written to $PODBOX_DBUS_LOG" >&2
+    local line_buffered=()
+    if command -v stdbuf > /dev/null; then
+      line_buffered=(stdbuf -oL)
+    fi
+    nohup "${line_buffered[@]}" xdg-dbus-proxy "$host_bus" "$proxy_dir/bus" "${proxy_args[@]}" --log < /dev/null > >(while IFS= read -r line; do printf '%(%T)T %s\n' -1 "$line"; done > "$PODBOX_DBUS_LOG") 2>&1 &
+  else
+    nohup xdg-dbus-proxy "$host_bus" "$proxy_dir/bus" "${proxy_args[@]}" < /dev/null > "$proxy_dir/log" 2>&1 &
+  fi
   echo $! > "$proxy_dir/pid"
 
   local attempt
@@ -505,7 +523,7 @@ function start_dbus_proxy() {
     sleep 0.1
   done
   echo "Error: xdg-dbus-proxy did not start:" >&2
-  cat "$proxy_dir/log" >&2
+  cat "${PODBOX_DBUS_LOG:-$proxy_dir/log}" >&2
   exit 1
 }
 
@@ -570,6 +588,9 @@ function gen_podman_options() {
 
   if [ "${container_params["ipc"]}" = "on" ]; then
     podman_options+=(--ipc host)
+  elif [ "${container_params["gui"]}" = "on" ]; then
+    # podman's default of 64 MB is too small for browsers and Steam
+    podman_options+=(--shm-size "$(gui_shm_size)")
   fi
 
   # X11 mapping
@@ -594,7 +615,11 @@ function gen_podman_options() {
       mkdir -p "$host_runtime_dir/podbox/$box_name"
       podman_options+=(--volume "$host_runtime_dir/podbox/$box_name:/run/user/tmp/dbus-proxy:ro")
       podman_options+=(--env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/tmp/dbus-proxy/bus")
-    elif [ "${container_params["dbus"]}" = "filtered" ]; then
+    elif [ "$(dbus_mode)" = "private" ]; then
+      # Steam looks for the bus under /run/user/<uid> unless the address is set
+      podman_options+=(--env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/tmp/bus")
+    fi
+    if [ "${container_params["dbus"]}" = "filtered" ] && [ "$(dbus_mode)" != "filtered" ]; then
       sandbox_warnings+=("xdg-dbus-proxy was not found on the host, so the box uses its own session bus instead of the filtered host bus")
     fi
 #    podman_options+=(--security-opt label=disable)
@@ -938,6 +963,8 @@ function exec_in_container() {
   fi
   if [ "$bus_mode" = "filtered" ]; then
     start_dbus_proxy "$box_name"
+  elif [ -n "$PODBOX_DBUS_LOG" ]; then
+    echo "Note: $box_name: PODBOX_DBUS_LOG has no effect, the box does not use the filtered bus" >&2
   fi
 
   #xhost +SI:localuser:$(whoami)
@@ -1251,9 +1278,7 @@ function action_dbus() {
     exit 1
   fi
 
-  if [ "$value" != "filtered" ]; then
-    stop_dbus_proxy "$box_name"
-  fi
+  stop_dbus_proxy "$box_name"
 
   override_container_params "$box_name"
   write_settings_file "$box_name"

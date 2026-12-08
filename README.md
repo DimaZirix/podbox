@@ -101,6 +101,12 @@ podbox dbus-name rm firefox talk org.freedesktop.portal.Desktop
 podbox dbus firefox private
 ```
 
+#### Log the filtered session bus of a GUI container
+
+```shell script
+PODBOX_DBUS_LOG=/tmp/podbox-dbus.log podbox exec firefox firefox
+```
+
 #### SELinux confinement for a GUI container
 
 ```shell script
